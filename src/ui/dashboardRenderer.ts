@@ -5,8 +5,16 @@ import { SummaryTable } from './summaryTable';
 import { GanttChart } from './ganttChart';
 import { ICONS } from './icons';
 
+const getHostDoc = (): Document | null => {
+  try {
+    return window.parent?.document || document;
+  } catch {
+    return null;
+  }
+};
+
 const getDocEl = <T extends Element>(id: string): T | null =>
-  (window.parent?.document || document).getElementById(id) as T | null;
+  (getHostDoc()?.getElementById(id) as T | null) ?? null;
 
 export class DashboardRenderer {
   private static instance: DashboardRenderer;
@@ -39,38 +47,40 @@ export class DashboardRenderer {
     if (this.activeSlots.size === 0 && !this.summaryTable) return;
 
     this.tasks = preloadedTasks ?? (await this.logseqService.fetchTasksForDashboard());
-    const doc = window.parent?.document || document;
+    const doc = getHostDoc();
 
-    for (const slot of Array.from(this.activeSlots)) {
-      const slotEl = doc.getElementById(slot) || doc.querySelector(`[data-slot-id="${slot}"]`) || doc.querySelector(`[id*="${slot}"]`);
-      if (!slotEl) {
-        const prevInterval = this.slotIntervals.get(slot);
-        if (prevInterval) {
-          clearInterval(prevInterval);
-          this.slotIntervals.delete(slot);
+    if (doc) {
+      for (const slot of Array.from(this.activeSlots)) {
+        const slotEl = doc.getElementById(slot) || doc.querySelector(`[data-slot-id="${slot}"]`) || doc.querySelector(`[id*="${slot}"]`);
+        if (!slotEl) {
+          const prevInterval = this.slotIntervals.get(slot);
+          if (prevInterval) {
+            clearInterval(prevInterval);
+            this.slotIntervals.delete(slot);
+          }
+          this.activeSlots.delete(slot);
+          this.macroMindmapViewers.get(slot)?.destroy();
+          this.macroGanttCharts.get(slot)?.destroy();
+          this.macroSummaryTables.delete(slot);
+          this.macroMindmapViewers.delete(slot);
+          this.macroGanttCharts.delete(slot);
+          continue;
         }
-        this.activeSlots.delete(slot);
-        this.macroMindmapViewers.get(slot)?.destroy();
-        this.macroGanttCharts.get(slot)?.destroy();
-        this.macroSummaryTables.delete(slot);
-        this.macroMindmapViewers.delete(slot);
-        this.macroGanttCharts.delete(slot);
-        continue;
-      }
 
-      const table = this.macroSummaryTables.get(slot);
-      const mm = this.macroMindmapViewers.get(slot);
-      const gantt = this.macroGanttCharts.get(slot);
+        const table = this.macroSummaryTables.get(slot);
+        const mm = this.macroMindmapViewers.get(slot);
+        const gantt = this.macroGanttCharts.get(slot);
 
-      if (table) table.setTasks(this.tasks);
-      if (mm) mm.setTasks(this.tasks);
-      if (gantt) gantt.setTasks(this.tasks);
+        if (table) table.setTasks(this.tasks);
+        if (mm) mm.setTasks(this.tasks);
+        if (gantt) gantt.setTasks(this.tasks);
 
-      const countEl = (window.parent?.document || document).getElementById(`ptf-macro-count-${slot}`);
-      if (countEl) countEl.textContent = `${this.tasks.length} tasks`;
+        const countEl = doc.getElementById(`ptf-macro-count-${slot}`);
+        if (countEl) countEl.textContent = `${this.tasks.length} tasks`;
 
-      if (!table && !mm && !gantt && !this.slotIntervals.has(slot)) {
-        await this.renderMacroSlot(slot);
+        if (!table && !mm && !gantt && !this.slotIntervals.has(slot)) {
+          await this.renderMacroSlot(slot);
+        }
       }
     }
 
@@ -91,7 +101,8 @@ export class DashboardRenderer {
    * Constrain host Logseq block containers to prevent overflowing on the right
    */
   private constrainHostSlot(slot: string): void {
-    const doc = window.parent?.document || document;
+    const doc = getHostDoc();
+    if (!doc) return;
     const slotEl =
       doc.getElementById(slot) ||
       (doc.querySelector(`[data-slot-id="${slot}"]`) as HTMLElement | null) ||
@@ -149,12 +160,6 @@ export class DashboardRenderer {
             <button class="ptf-btn ptf-btn-primary ptf-btn-sm" data-on-click="openQuickCapture" title="Capture a new task">
               ${ICONS.plus} Quick Task
             </button>
-            <button class="ptf-btn ptf-btn-secondary ptf-btn-sm" data-on-click="syncTasksToJournals" title="Sync all scheduled/due tasks to Daily Journal pages for Journals Calendar plugin">
-              ${ICONS.refresh} Sync to Journals
-            </button>
-            <button class="ptf-btn ptf-btn-secondary ptf-btn-sm" data-on-click="openJournalsCalendar" title="Open Today's Journal in Sidebar (Journals Calendar)">
-              ${ICONS.calendar} Journals Calendar
-            </button>
             <button class="ptf-btn ptf-btn-secondary ptf-btn-sm" data-on-click="openDashboardModal" title="Open Fullscreen Interactive Mindmap & Modal">
               ${ICONS.maximize} Modal View
             </button>
@@ -199,6 +204,7 @@ export class DashboardRenderer {
       template,
       reset: true,
     });
+    if (!getHostDoc()) return;
     this.constrainHostSlot(slot);
 
     const existingInterval = this.slotIntervals.get(slot);
@@ -275,8 +281,6 @@ export class DashboardRenderer {
               <span class="ptf-task-count" id="ptf-modal-task-count">${this.tasks.length} tasks</span>
             </div>
             <div style="display: flex; align-items: center; gap: 8px;">
-              <button class="ptf-btn ptf-btn-secondary ptf-btn-sm" id="ptf-btn-sync-journals" title="Sync all scheduled/due tasks to Daily Journal pages for Journals Calendar plugin">${ICONS.refresh} Sync to Journals</button>
-              <button class="ptf-btn ptf-btn-secondary ptf-btn-sm" id="ptf-btn-open-journals" title="Open Today's Journal in Sidebar (Journals Calendar)">${ICONS.calendar} Journals Calendar</button>
               <button class="ptf-btn ptf-btn-secondary ptf-btn-sm" id="ptf-btn-refresh-modal">${ICONS.refresh} Refresh</button>
               <button class="ptf-modal-close" id="ptf-btn-close-dash" title="Close">&times;</button>
             </div>
@@ -359,21 +363,6 @@ export class DashboardRenderer {
     refreshBtn?.addEventListener('click', async () => {
       await this.refreshAllSlots();
       logseq.UI.showMsg('Dashboard refreshed', 'success');
-    });
-
-    const syncJournalsBtn = this.container.querySelector('#ptf-btn-sync-journals') as HTMLElement;
-    const openJournalsBtn = this.container.querySelector('#ptf-btn-open-journals') as HTMLElement;
-
-    syncJournalsBtn?.addEventListener('click', async () => {
-      syncJournalsBtn.textContent = 'Syncing...';
-      const count = await this.logseqService.syncAllTasksToJournals();
-      logseq.UI.showMsg(`Synced ${count} task(s) to Daily Journals`, 'success');
-      syncJournalsBtn.innerHTML = `${ICONS.refresh} Sync to Journals`;
-      await this.refreshAllSlots();
-    });
-
-    openJournalsBtn?.addEventListener('click', async () => {
-      await this.logseqService.openTodayJournal();
     });
   }
 }

@@ -104,8 +104,8 @@ export function buildMindmapMarkdown(tasks: ProjectTask[]): string {
 export function foldCompletedBranches(node: any): void {
   if (!node) return;
   if (Array.isArray(node.children) && node.children.length > 0 && typeof node.content === 'string') {
-    const text = node.content.trim().toLowerCase();
-    if (text.startsWith('completed & past')) {
+    const text = node.content.replace(/<[^>]*>/g, '').trim().toLowerCase();
+    if (/^completed\s*(?:&amp;|&)\s*past/.test(text)) {
       node.payload = { ...node.payload, fold: 1 };
     }
   }
@@ -182,6 +182,10 @@ export class MindmapViewer {
     const projects = Array.from(projectSet).sort();
     if (this.tasks.some((t) => t.project === 'General')) {
       projects.push('General');
+    }
+
+    if (this.selectedProject !== 'ALL' && !projects.includes(this.selectedProject)) {
+      this.selectedProject = 'ALL';
     }
 
     const displayTasks = this.selectedProject === 'ALL'

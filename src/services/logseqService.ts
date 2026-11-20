@@ -280,14 +280,10 @@ export class LogseqService {
       let insertedUuid = '';
       if (masterPage) {
         const blocks = await logseq.Editor.getPageBlocksTree(masterPageName);
-        const targetHeading = params.project !== 'General' ? `[[${params.project}]]` : '### General Tasks';
-        let projectBlock = blocks ? this.findBlockWithContent(blocks, targetHeading) : null;
+        const targetHeading = params.project !== 'General' ? `### [[${params.project}]]` : '### General Tasks';
+        let projectBlock = blocks ? this.findProjectHeadingBlock(blocks, targetHeading) : null;
         if (!projectBlock) {
-          if (params.project !== 'General') {
-            projectBlock = await logseq.Editor.appendBlockInPage(masterPageName, `### [[${params.project}]]`);
-          } else {
-            projectBlock = await logseq.Editor.appendBlockInPage(masterPageName, `### General Tasks`);
-          }
+          projectBlock = await logseq.Editor.appendBlockInPage(masterPageName, targetHeading);
         }
 
         if (projectBlock) {
@@ -302,7 +298,7 @@ export class LogseqService {
               await logseq.Editor.upsertBlockProperty(inserted.uuid, 'priority', params.priority);
             }
             if (params.dependsOn && params.dependsOn.length > 0) {
-              const depVal = params.dependsOn.map((d) => `[${d.title}](((${d.uuid})))`).join(', ');
+              const depVal = params.dependsOn.map((d) => this.formatDependencyRef(d)).join(', ');
               await logseq.Editor.upsertBlockProperty(inserted.uuid, 'depends-on', depVal);
             }
           }
@@ -324,7 +320,7 @@ export class LogseqService {
             await logseq.Editor.upsertBlockProperty(inserted.uuid, 'priority', params.priority);
           }
           if (params.dependsOn && params.dependsOn.length > 0) {
-            const depVal = params.dependsOn.map((d) => `[${d.title}](((${d.uuid})))`).join(', ');
+            const depVal = params.dependsOn.map((d) => this.formatDependencyRef(d)).join(', ');
             await logseq.Editor.upsertBlockProperty(inserted.uuid, 'depends-on', depVal);
           }
         }
@@ -335,11 +331,6 @@ export class LogseqService {
         for (const succ of params.blocks) {
           await this.addDependencyToTask(succ.uuid, { uuid: insertedUuid, title: params.title });
         }
-      }
-
-      // Sync to Daily Journal for Journals Calendar plugin
-      if (insertedUuid && (params.scheduled || params.deadline)) {
-        await this.syncTaskToJournal(insertedUuid, params.scheduled, params.deadline);
       }
 
       if (params.project !== 'General') {
@@ -369,12 +360,17 @@ export class LogseqService {
     }
   }
 
+  private formatDependencyRef(dep: TaskDependency): string {
+    const safeTitle = dep.title.replace(/[\[\]]/g, '').trim() || 'Task';
+    return `[${safeTitle}](((${dep.uuid})))`;
+  }
+
   public async addDependencyToTask(taskUuid: string, dep: TaskDependency): Promise<void> {
     const block = await logseq.Editor.getBlock(taskUuid);
     if (!block) return;
     const currentRaw = String(block.properties?.['depends-on'] || block.properties?.dependsOn || '').trim();
     if (currentRaw.includes(dep.uuid)) return;
-    const newRef = `[${dep.title}](((${dep.uuid})))`;
+    const newRef = this.formatDependencyRef(dep);
     const updatedVal = currentRaw ? `${currentRaw}, ${newRef}` : newRef;
     await logseq.Editor.upsertBlockProperty(taskUuid, 'depends-on', updatedVal);
   }
@@ -385,8 +381,8 @@ export class LogseqService {
     const currentRaw = String(block.properties?.['depends-on'] || block.properties?.dependsOn || '').trim();
     if (!currentRaw) return;
 
-    const parts = currentRaw.split(/,\s*/);
-    const kept = parts.filter((p) => !p.includes(`((${predUuid}))`));
+    const refs = currentRaw.match(/\[[^\]]*\]\(\(\([^)]+\)\)\)|\(\([^)]+\)\)/g) || [];
+    const kept = refs.filter((p) => !p.includes(`((${predUuid}))`));
     if (kept.length > 0) {
       await logseq.Editor.upsertBlockProperty(taskUuid, 'depends-on', kept.join(', '));
     } else {
@@ -396,18 +392,22 @@ export class LogseqService {
 
   public async setTaskDependencies(taskUuid: string, deps: TaskDependency[]): Promise<void> {
     if (deps.length > 0) {
-      const depVal = deps.map((d) => `[${d.title}](((${d.uuid})))`).join(', ');
+      const depVal = deps.map((d) => this.formatDependencyRef(d)).join(', ');
       await logseq.Editor.upsertBlockProperty(taskUuid, 'depends-on', depVal);
     } else {
       await logseq.Editor.removeBlockProperty(taskUuid, 'depends-on');
     }
   }
 
-  private findBlockWithContent(blocks: any[], search: string): any | null {
+  private findProjectHeadingBlock(blocks: any[], heading: string): any | null {
+    const target = heading.trim().toLowerCase();
     for (const b of blocks) {
-      if (b.content && b.content.includes(search)) return b;
+      const firstLine = (b.content || '').split('\n')[0].trim().toLowerCase();
+      if (firstLine === target || (firstLine.startsWith('#') && firstLine.includes(target.replace(/^#+\s*/, '')))) {
+        return b;
+      }
       if (b.children && b.children.length > 0) {
-        const found = this.findBlockWithContent(b.children, search);
+        const found = this.findProjectHeadingBlock(b.children, heading);
         if (found) return found;
       }
     }
@@ -428,6 +428,7 @@ export class LogseqService {
       if (!results || !Array.isArray(results)) return [];
 
       const tasks: ProjectTask[] = [];
+      const priorityCats = this.getPriorityCategories();
 
       for (const res of results) {
         const block = Array.isArray(res) ? res[0] : res;
@@ -449,16 +450,15 @@ export class LogseqService {
           }
         }
 
-        const project = extractProjectName(block, this.getPriorityCategories(), pageName);
-        const cleanTitle = cleanTaskTitle(block.content);
+        const project = extractProjectName(block, priorityCats, pageName);
+        const cleanTitle = cleanTaskTitle(block.content, priorityCats);
 
         let priority: string | undefined;
         if (block.properties && (block.properties.priority || block.properties['priority'])) {
           priority = String(block.properties.priority || block.properties['priority']).trim();
         }
         if (!priority) {
-          const allCats = this.getPriorityCategories();
-          for (const cat of allCats) {
+          for (const cat of priorityCats) {
             const escapedCat = cat.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
             const pattern = new RegExp(`(?:#\\[\\[${escapedCat}\\]\\]|#${escapedCat}\\b)`, 'i');
             if (pattern.test(block.content)) {
@@ -503,7 +503,9 @@ export class LogseqService {
           const rawCreated = block.createdAt || block['created-at'] || block['block/created-at'];
           if (rawCreated) {
             const d = new Date(rawCreated);
-            if (!isNaN(d.getTime())) createdAt = d.toISOString().slice(0, 10);
+            if (!isNaN(d.getTime())) {
+              createdAt = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+            }
           }
         }
 
@@ -518,7 +520,9 @@ export class LogseqService {
           const rawUpdated = block.updatedAt || block['updated-at'] || block['block/updated-at'];
           if (rawUpdated) {
             const d = new Date(rawUpdated);
-            if (!isNaN(d.getTime())) completedAt = d.toISOString().slice(0, 10);
+            if (!isNaN(d.getTime())) {
+              completedAt = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+            }
           }
         }
 
@@ -559,13 +563,15 @@ export class LogseqService {
         const uuidStr = typeof rawUuid === 'string' ? rawUuid : String(rawUuid?.$uuid$ || rawUuid || '');
         if (!uuidStr) continue;
 
+        const normalizedStatus = (block.marker === 'CANCELED' ? 'CANCELLED' : block.marker) as TaskStatus;
+
         tasks.push({
           uuid: uuidStr,
           content: block.content,
           title: cleanTitle || 'Untitled Task',
           project,
           pageName: pageName || 'Projects & Tasks',
-          status: block.marker as TaskStatus,
+          status: normalizedStatus,
           priority,
           repeating,
           scheduled: scheduled ? String(scheduled) : undefined,
@@ -615,7 +621,8 @@ export class LogseqService {
       let newStatus: TaskStatus = 'DONE';
       const prevMarker = (block.properties?.prevMarker || block.properties?.['prev-marker']) as TaskStatus;
 
-      const project = extractProjectName(block, this.getPriorityCategories());
+      const priorityCats = this.getPriorityCategories();
+      const project = extractProjectName(block, priorityCats);
 
       const validRestores: TaskStatus[] = ['TODO', 'DOING', 'NOW', 'LATER', 'WAITING', 'CANCELLED'];
       if (currentStatus === 'DONE') {
@@ -624,7 +631,7 @@ export class LogseqService {
         await logseq.Editor.updateBlock(uuid, newContent);
         await logseq.Editor.removeBlockProperty(uuid, 'completed-at');
 
-        const title = cleanTaskTitle(newContent) || 'Task';
+        const title = cleanTaskTitle(newContent, priorityCats) || 'Task';
 
         if (project !== 'General') {
           await this.appendProjectLog(project, {
@@ -636,12 +643,12 @@ export class LogseqService {
         }
       } else {
         newStatus = 'DONE';
-        const newContent = block.content.replace(new RegExp(`^${currentStatus}\\s+`, 'i'), 'DONE ');
+        const newContent = block.content.replace(/^(TODO|DOING|DONE|LATER|NOW|WAITING|CANCELLED|CANCELED)\s+/i, 'DONE ');
         await logseq.Editor.updateBlock(uuid, newContent);
         await logseq.Editor.upsertBlockProperty(uuid, 'prev-marker', currentStatus);
         await logseq.Editor.upsertBlockProperty(uuid, 'completed-at', timestamp);
 
-        const title = cleanTaskTitle(newContent) || 'Task';
+        const title = cleanTaskTitle(newContent, priorityCats) || 'Task';
 
         if (project !== 'General') {
           await this.appendProjectLog(project, {
@@ -660,345 +667,15 @@ export class LogseqService {
     }
   }
 
-  public formatJournalDate(d: Date, format: string): string {
-    const pad = (n: number) => n.toString().padStart(2, '0');
-    const day = d.getDate();
-    const ord = (n: number) => n + (['th', 'st', 'nd', 'rd'][(n % 100 - 20) % 10] || ['th', 'st', 'nd', 'rd'][n % 100] || 'th');
-
-    return format
-      .replace(/yyyy/g, d.getFullYear().toString())
-      .replace(/yy/g, d.getFullYear().toString().slice(-2))
-      .replace(/MMMM/g, d.toLocaleString('en-US', { month: 'long' }))
-      .replace(/MMM/g, d.toLocaleString('en-US', { month: 'short' }))
-      .replace(/MM/g, pad(d.getMonth() + 1))
-      .replace(/\bM\b/g, (d.getMonth() + 1).toString())
-      .replace(/do/g, ord(day))
-      .replace(/dd/g, pad(day))
-      .replace(/\bd\b/g, day.toString())
-      .replace(/EEEE/g, d.toLocaleString('en-US', { weekday: 'long' }))
-      .replace(/E/g, d.toLocaleString('en-US', { weekday: 'short' }));
-  }
-
-  public async getOrCreateJournalPage(dateStr: string): Promise<any> {
-    const m = dateStr.match(/^(\d{4})-(\d{2})-(\d{2})/);
-    if (!m) return null;
-    const year = parseInt(m[1], 10);
-    const month = parseInt(m[2], 10) - 1;
-    const day = parseInt(m[3], 10);
-    const journalDay = parseInt(`${m[1]}${m[2]}${m[3]}`, 10);
-
-    try {
-      const qRes = await logseq.DB.datascriptQuery(`
-        [:find (pull ?p [*])
-         :where [?p :page/journal-day ${journalDay}]]
-      `);
-      if (qRes && qRes.length > 0 && qRes[0][0]) {
-        return qRes[0][0];
-      }
-    } catch (e) {
-      // Fallback
-    }
-
-    const configs = await logseq.App.getUserConfigs();
-    const format = configs?.preferredDateFormat || 'yyyy-MM-dd';
-    const dateObj = new Date(year, month, day);
-    const pageName = this.formatJournalDate(dateObj, format);
-
-    let page = await logseq.Editor.getPage(pageName);
-    if (!page) {
-      page = await logseq.Editor.createPage(
-        pageName,
-        { journalDay },
-        { journal: true, redirect: false }
-      );
-    }
-    return page;
-  }
-
-  private async ensureEmbedUnderHeading(
-    pageName: string,
-    headingText: string,
-    taskUuid: string
-  ): Promise<void> {
-    const blocks = await logseq.Editor.getPageBlocksTree(pageName);
-    if (!blocks) return;
-
-    const embedText = `{{embed ((${taskUuid}))}}`;
-
-    const hasEmbed = (tree: any[]): boolean => {
-      for (const b of tree) {
-        if (b.content && b.content.includes(taskUuid)) return true;
-        if (b.children && hasEmbed(b.children)) return true;
-      }
-      return false;
-    };
-
-    if (hasEmbed(blocks)) return;
-
-    let headingBlock = this.findBlockWithContent(blocks, headingText);
-    if (!headingBlock) {
-      // If the page only has one empty block at the top, replace it instead of creating a ghost bullet
-      if (blocks.length === 1 && (!blocks[0].content || blocks[0].content.trim() === '')) {
-        await logseq.Editor.updateBlock(blocks[0].uuid, headingText);
-        headingBlock = blocks[0];
-      } else {
-        headingBlock = await logseq.Editor.appendBlockInPage(pageName, headingText);
-      }
-    }
-
-    if (headingBlock) {
-      // Clean up any empty child blocks under heading
-      if (headingBlock.children) {
-        for (const child of headingBlock.children) {
-          if (!child.content || child.content.trim() === '') {
-            await logseq.Editor.removeBlock(child.uuid);
-          }
-        }
-      }
-      await logseq.Editor.insertBlock(headingBlock.uuid, embedText, { sibling: false });
-    }
-  }
-
-  public async cleanupEmptyJournalHeadings(pageName: string): Promise<void> {
-    try {
-      const blocks = await logseq.Editor.getPageBlocksTree(pageName);
-      if (!blocks) return;
-
-      const targetHeadings = ['### 📅 Scheduled Tasks', '### ⏳ Due Today (Deadlines)'];
-
-      for (const headingText of targetHeadings) {
-        const headingBlock = this.findBlockWithContent(blocks, headingText);
-        if (!headingBlock) continue;
-
-        const children = headingBlock.children || [];
-        const validChildren: any[] = [];
-        for (const child of children) {
-          if (!child.content || child.content.trim() === '') {
-            await logseq.Editor.removeBlock(child.uuid);
-          } else {
-            validChildren.push(child);
-          }
-        }
-
-        if (validChildren.length === 0) {
-          await logseq.Editor.removeBlock(headingBlock.uuid);
-        }
-      }
-    } catch (e) {
-      console.warn(`[ProjectTaskFlow] Error cleaning empty headings on ${pageName}:`, e);
-    }
-  }
-
-  private async removeEmbedFromPage(pageName: string, taskUuid: string): Promise<void> {
-    const blocks = await logseq.Editor.getPageBlocksTree(pageName);
-    if (!blocks) return;
-
-    let removed = false;
-    const findAndRemove = async (tree: any[]): Promise<boolean> => {
-      for (const b of tree) {
-        if (b.content && b.content.includes(`((${taskUuid}))`)) {
-          await logseq.Editor.removeBlock(b.uuid);
-          removed = true;
-          return true;
-        }
-        if (b.children && (await findAndRemove(b.children))) {
-          return true;
-        }
-      }
-      return false;
-    };
-
-    await findAndRemove(blocks);
-    if (removed) {
-      await this.cleanupEmptyJournalHeadings(pageName);
-    }
-  }
-
-  public async removeTaskFromJournals(
-    taskUuid: string,
-    scheduledDate?: string,
-    deadlineDate?: string
-  ): Promise<void> {
-    try {
-      const dates = new Set<string>();
-      if (scheduledDate) dates.add(scheduledDate);
-      if (deadlineDate) dates.add(deadlineDate);
-
-      for (const d of dates) {
-        const page = await this.getOrCreateJournalPage(d);
-        if (page) {
-          const pageName = page.name || page.originalName;
-          await this.removeEmbedFromPage(pageName, taskUuid);
-          await this.cleanupEmptyJournalHeadings(pageName);
-        }
-      }
-    } catch (err) {
-      console.error(`[ProjectTaskFlow] Error removing task ${taskUuid} from journals:`, err);
-    }
-  }
-
-  public async cleanupAllOrphanedJournalEmbeds(): Promise<number> {
-    let cleaned = 0;
-    try {
-      let res: any;
-      try {
-        res = await logseq.DB.datascriptQuery(`
-          [:find (pull ?b [:block/uuid :block/content {:block/page [:block/name :block/original-name :page/journal?]}])
-           :where
-           [?p :page/journal? true]
-           [?b :block/page ?p]
-           [?b :block/content ?content]
-           [(clojure.string/includes? ?content "{{embed ((")]]
-        `);
-      } catch {
-        res = await logseq.DB.datascriptQuery(`
-          [:find (pull ?b [:block/uuid :block/content {:block/page [:block/name :block/original-name :page/journal?]}])
-           :where
-           [?b :block/content ?content]
-           [(clojure.string/includes? ?content "{{embed ((")]]
-        `);
-      }
-
-      if (res && Array.isArray(res)) {
-        for (const item of res) {
-          const b = Array.isArray(item) ? item[0] : item;
-          const content = b?.content || b?.['block/content'];
-          if (!b || !content) continue;
-          const match = String(content).match(/\{\{embed \(\(([a-zA-Z0-9_-]+)\)\)\}\}/);
-          if (match && match[1]) {
-            const targetUuid = match[1];
-            const targetBlock = await logseq.Editor.getBlock(targetUuid);
-            if (!targetBlock) {
-              const rawUuid = b.uuid || b['block/uuid'];
-              const embedBlockUuid = typeof rawUuid === 'string' ? rawUuid : String(rawUuid?.$uuid$ || rawUuid || '');
-              if (embedBlockUuid) {
-                await logseq.Editor.removeBlock(embedBlockUuid);
-                cleaned++;
-              }
-              const pageObj = b.page || b['block/page'];
-              const pageName =
-                pageObj?.name ||
-                pageObj?.['block/name'] ||
-                pageObj?.originalName ||
-                pageObj?.['original-name'] ||
-                pageObj?.['block/original-name'];
-              if (pageName) {
-                await this.cleanupEmptyJournalHeadings(pageName);
-              }
-            }
-          }
-        }
-      }
-    } catch (e) {
-      console.warn('[ProjectTaskFlow] Error cleaning orphaned journal embeds:', e);
-    }
-    return cleaned;
-  }
-
   public async deleteTask(uuid: string): Promise<void> {
     try {
       const block = await logseq.Editor.getBlock(uuid);
       if (!block) return;
-
-      const content = block.content || '';
-      const schedMatch = content.match(/SCHEDULED:\s*<(\d{4}-\d{2}-\d{2})/i);
-      const deadMatch = content.match(/DEADLINE:\s*<(\d{4}-\d{2}-\d{2})/i);
-
-      const scheduled = block.properties?.scheduled || block.properties?.['journal-scheduled'] || schedMatch?.[1];
-      const deadline = block.properties?.deadline || block.properties?.['journal-deadline'] || deadMatch?.[1];
-
-      await this.removeTaskFromJournals(uuid, scheduled, deadline);
       await logseq.Editor.removeBlock(uuid);
-      logseq.UI.showMsg('Task deleted and removed from calendar', 'success');
+      logseq.UI.showMsg('Task deleted', 'success');
     } catch (err) {
       console.error('[ProjectTaskFlow] Error deleting task:', err);
       logseq.UI.showMsg(`Error deleting task: ${err}`, 'error');
-    }
-  }
-
-  public async syncTaskToJournal(
-    taskUuid: string,
-    scheduledDate?: string,
-    deadlineDate?: string
-  ): Promise<void> {
-    try {
-      const block = await logseq.Editor.getBlock(taskUuid);
-      if (!block) return;
-      const prevScheduled = block.properties?.['journal-scheduled'] as string | undefined;
-      const prevDeadline = block.properties?.['journal-deadline'] as string | undefined;
-
-      if (prevScheduled && prevScheduled !== scheduledDate) {
-        const oldPage = await this.getOrCreateJournalPage(prevScheduled);
-        if (oldPage) {
-          await this.removeEmbedFromPage(oldPage.name || oldPage.originalName, taskUuid);
-        }
-      }
-
-      if (scheduledDate) {
-        const schedPage = await this.getOrCreateJournalPage(scheduledDate);
-        if (schedPage) {
-          await this.ensureEmbedUnderHeading(
-            schedPage.name || schedPage.originalName,
-            '### 📅 Scheduled Tasks',
-            taskUuid
-          );
-          if (prevScheduled !== scheduledDate) {
-            await logseq.Editor.upsertBlockProperty(taskUuid, 'journal-scheduled', scheduledDate);
-          }
-        }
-      } else if (prevScheduled) {
-        await logseq.Editor.removeBlockProperty(taskUuid, 'journal-scheduled');
-      }
-
-      if (prevDeadline && prevDeadline !== deadlineDate) {
-        const oldPage = await this.getOrCreateJournalPage(prevDeadline);
-        if (oldPage) {
-          await this.removeEmbedFromPage(oldPage.name || oldPage.originalName, taskUuid);
-        }
-      }
-
-      if (deadlineDate && deadlineDate !== scheduledDate) {
-        const duePage = await this.getOrCreateJournalPage(deadlineDate);
-        if (duePage) {
-          await this.ensureEmbedUnderHeading(
-            duePage.name || duePage.originalName,
-            '### ⏳ Due Today (Deadlines)',
-            taskUuid
-          );
-          if (prevDeadline !== deadlineDate) {
-            await logseq.Editor.upsertBlockProperty(taskUuid, 'journal-deadline', deadlineDate);
-          }
-        }
-      } else if (prevDeadline) {
-        await logseq.Editor.removeBlockProperty(taskUuid, 'journal-deadline');
-      }
-    } catch (err) {
-      console.error(`[ProjectTaskFlow] Error syncing task ${taskUuid} to journal:`, err);
-    }
-  }
-
-  public async syncAllTasksToJournals(): Promise<number> {
-    await this.cleanupAllOrphanedJournalEmbeds();
-    const tasks = await this.fetchTasksForDashboard();
-    const actionable = tasks.filter(
-      (t) => t.status !== 'DONE' && t.status !== 'CANCELLED' && (t.scheduled || t.deadline)
-    );
-    let count = 0;
-    for (const t of actionable) {
-      await this.syncTaskToJournal(t.uuid, t.scheduled, t.deadline);
-      count++;
-    }
-    return count;
-  }
-
-  public async openTodayJournal(): Promise<void> {
-    const now = new Date();
-    const pad = (n: number) => n.toString().padStart(2, '0');
-    const todayStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-    const page = await this.getOrCreateJournalPage(todayStr);
-    if (page) {
-      await logseq.Editor.openInRightSidebar(page.name || page.originalName);
-      logseq.UI.showMsg(`Opened Journal for ${todayStr}`, 'info');
     }
   }
 }

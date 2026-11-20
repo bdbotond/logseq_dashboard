@@ -75,16 +75,6 @@ async function main() {
       }
     },
 
-    async syncTasksToJournals() {
-      const count = await logseqService.syncAllTasksToJournals();
-      logseq.UI.showMsg(`Synced ${count} task(s) to Daily Journals for Calendar`, 'success');
-      await dashboardRenderer.refreshAllSlots();
-    },
-
-    async openJournalsCalendar() {
-      await logseqService.openTodayJournal();
-    },
-
     async toggleMacroTask(e: any) {
       const uuid = e.dataset?.uuid;
       const status = e.dataset?.status;
@@ -128,12 +118,6 @@ async function main() {
     logseq.UI.showMsg('Master Projects & Tasks page initialized', 'success');
   });
 
-  logseq.Editor.registerSlashCommand('Sync Tasks to Journals', async () => {
-    const count = await logseqService.syncAllTasksToJournals();
-    logseq.UI.showMsg(`Synced ${count} task(s) to Daily Journals`, 'success');
-    await dashboardRenderer.refreshAllSlots();
-  });
-
   // Register macro renderer for {{renderer :project-dashboard}}
   logseq.App.onMacroRendererSlotted(async ({ slot, payload }) => {
     const [type] = payload.arguments;
@@ -173,28 +157,6 @@ async function main() {
     async () => {
       await logseqService.createMasterTasksPage();
       logseq.UI.showMsg('Master Projects & Tasks page ready', 'success');
-    }
-  );
-
-  logseq.App.registerCommandPalette(
-    {
-      key: 'ptf-cmd-sync-journals',
-      label: 'Project Flow: Sync All Tasks to Daily Journals (Calendar)',
-    },
-    async () => {
-      const count = await logseqService.syncAllTasksToJournals();
-      logseq.UI.showMsg(`Synced ${count} task(s) to Daily Journals`, 'success');
-      await dashboardRenderer.refreshAllSlots();
-    }
-  );
-
-  logseq.App.registerCommandPalette(
-    {
-      key: 'ptf-cmd-open-today-journal',
-      label: "Project Flow: Open Today's Journal (Journals Calendar)",
-    },
-    async () => {
-      await logseqService.openTodayJournal();
     }
   );
 

@@ -83,6 +83,13 @@ export class SummaryTable {
     this.tasks.forEach((t) => { if (t.priority) prioSet.add(t.priority); });
     const allPrios = Array.from(prioSet);
 
+    if (this.filter.project !== 'ALL' && !projects.includes(this.filter.project)) {
+      this.filter.project = 'ALL';
+    }
+    if (this.filter.priority && this.filter.priority !== 'ALL' && !allPrios.some((p) => p.toLowerCase() === this.filter.priority!.toLowerCase())) {
+      this.filter.priority = 'ALL';
+    }
+
     if (!this.isSkeletonRendered) {
       this.renderSkeleton(projects, allPrios);
       this.isSkeletonRendered = true;
@@ -312,7 +319,7 @@ export class SummaryTable {
                   <button class="ptf-btn ptf-btn-secondary ptf-btn-sm ptf-jump-btn" data-uuid="${escapeHtml(t.uuid)}" data-project="${escapeHtml(t.project)}" data-page="${escapeHtml(t.pageName || '')}" title="Jump to Block">
                     Jump ${ICONS.externalLink}
                   </button>
-                  <button class="ptf-btn ptf-btn-secondary ptf-btn-sm ptf-delete-task-btn" data-uuid="${escapeHtml(t.uuid)}" data-title="${escapeHtml(t.title)}" title="Delete Task & Remove from Calendar" style="color: #e53e3e; padding: 4px 6px;">
+                  <button class="ptf-btn ptf-btn-secondary ptf-btn-sm ptf-delete-task-btn" data-uuid="${escapeHtml(t.uuid)}" data-title="${escapeHtml(t.title)}" title="Delete Task" style="color: #e53e3e; padding: 4px 6px;">
                     🗑️
                   </button>
                 </div>
@@ -335,10 +342,11 @@ export class SummaryTable {
 
         const isChecking = checkbox.checked;
         const oldStatus = task.status;
+        const oldCompletedAt = task.completedAt;
         const optimisticStatus = isChecking ? 'DONE' : 'TODO';
 
         task.status = optimisticStatus;
-        task.completedAt = isChecking ? new Date().toISOString().slice(0, 10) : undefined;
+        task.completedAt = isChecking ? this.logseqService.getTimestamp() : undefined;
         this.renderRows();
 
         try {
@@ -351,6 +359,7 @@ export class SummaryTable {
           this.onRefresh?.();
         } catch (err) {
           task.status = oldStatus;
+          task.completedAt = oldCompletedAt;
           this.renderRows();
         }
       });
@@ -396,7 +405,7 @@ export class SummaryTable {
         const title = (btn as HTMLElement).dataset.title || 'this task';
         if (!uuid) return;
 
-        const ok = window.confirm(`Delete task "${title}" and remove from calendar?`);
+        const ok = window.confirm(`Delete task "${title}"?`);
         if (!ok) return;
 
         await this.logseqService.deleteTask(uuid);

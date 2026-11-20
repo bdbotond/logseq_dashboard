@@ -1,11 +1,9 @@
 import { DashboardRenderer } from '../ui/dashboardRenderer';
-import { ProjectTask } from '../types';
 import { LogseqService, cleanTaskTitle, extractProjectName } from './logseqService';
 
 export class TaskWatcher {
   private static instance: TaskWatcher;
   private blockStatusCache = new Map<string, string>();
-  private knownTasks = new Map<string, { scheduled?: string; deadline?: string }>();
   private isInitialized = false;
   private isSyncing = false;
   private logseqService = LogseqService.getInstance();
@@ -37,16 +35,14 @@ export class TaskWatcher {
 
         if (currentMarker) {
           this.blockStatusCache.set(uuid, currentMarker);
+          hasRelevantChange = true;
         } else if (prevMarker) {
           this.blockStatusCache.delete(uuid);
           hasRelevantChange = true;
         }
 
         if (currentMarker === 'DONE' && prevMarker && prevMarker !== 'DONE') {
-          hasRelevantChange = true;
           await this.handleTaskCompleted({ ...block, uuid }, prevMarker);
-        } else if (prevMarker !== currentMarker) {
-          hasRelevantChange = true;
         }
       }
 
@@ -57,8 +53,7 @@ export class TaskWatcher {
           if (this.isSyncing) return;
           this.isSyncing = true;
           try {
-            const currentTasks = await this.detectAndCleanupDeletedTasks();
-            await DashboardRenderer.getInstance().refreshAllSlots(currentTasks);
+            await DashboardRenderer.getInstance().refreshAllSlots();
           } finally {
             this.isSyncing = false;
           }
@@ -69,44 +64,15 @@ export class TaskWatcher {
     try {
       const initialTasks = await this.logseqService.fetchTasksForDashboard();
       for (const t of initialTasks) {
-        if (t.uuid) {
-          if (t.status) this.blockStatusCache.set(t.uuid, t.status);
-          this.knownTasks.set(t.uuid, { scheduled: t.scheduled, deadline: t.deadline });
+        if (t.uuid && t.status) {
+          this.blockStatusCache.set(t.uuid, t.status);
         }
       }
-      // Cleanup any orphaned journal embeds in background without blocking startup
-      void this.logseqService.cleanupAllOrphanedJournalEmbeds();
     } catch (err) {
       console.warn('[ProjectTaskFlow] Error pre-populating task watcher cache:', err);
     }
 
     console.log('[ProjectTaskFlow] TaskWatcher active.');
-  }
-
-  public async detectAndCleanupDeletedTasks(): Promise<ProjectTask[]> {
-    try {
-      const currentTasks = await this.logseqService.fetchTasksForDashboard();
-      const currentUuidSet = new Set(currentTasks.map((t) => t.uuid));
-
-      for (const [uuid, meta] of this.knownTasks.entries()) {
-        if (!currentUuidSet.has(uuid)) {
-          // Task deleted from graph outline! Clean up its calendar embeds
-          await this.logseqService.removeTaskFromJournals(uuid, meta.scheduled, meta.deadline);
-          this.knownTasks.delete(uuid);
-          this.blockStatusCache.delete(uuid);
-        }
-      }
-
-      for (const t of currentTasks) {
-        if (t.uuid) {
-          this.knownTasks.set(t.uuid, { scheduled: t.scheduled, deadline: t.deadline });
-        }
-      }
-      return currentTasks;
-    } catch (err) {
-      console.warn('[ProjectTaskFlow] Error detecting deleted tasks in watcher:', err);
-      return [];
-    }
   }
 
   private recentlyCompleted = new Set<string>();
@@ -125,8 +91,9 @@ export class TaskWatcher {
       console.warn('[ProjectTaskFlow] Failed to set completed-at property on block:', e);
     }
 
-    const project = extractProjectName(block, this.logseqService.getPriorityCategories());
-    const title = cleanTaskTitle(block.content || '') || 'Untitled Task';
+    const priorityCats = this.logseqService.getPriorityCategories();
+    const project = extractProjectName(block, priorityCats);
+    const title = cleanTaskTitle(block.content || '', priorityCats) || 'Untitled Task';
 
     if (project !== 'General') {
       await this.logseqService.appendProjectLog(project, {

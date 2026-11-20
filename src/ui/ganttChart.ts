@@ -222,6 +222,10 @@ export class GanttChart {
         allProjects.push('General');
       }
 
+      if (this.selectedProject !== 'ALL' && !allProjects.includes(this.selectedProject)) {
+        this.selectedProject = 'ALL';
+      }
+
       // Filter tasks by selected project
       const projectGanttTasks = this.selectedProject === 'ALL'
         ? ganttTasks
@@ -247,7 +251,8 @@ export class GanttChart {
         endRange = new Date(maxDate);
         endRange.setDate(endRange.getDate() + 5);
         if (Math.ceil((endRange.getTime() - startRange.getTime()) / (1000 * 3600 * 24)) < 14) {
-          endRange.setDate(startRange.getDate() + 14);
+          endRange = new Date(startRange);
+          endRange.setDate(endRange.getDate() + 14);
         }
       }
 
@@ -989,7 +994,7 @@ export class GanttChart {
 
         // Hover & click interactions
         barG
-          .on('mouseover', (event: MouseEvent) => {
+          .on('mouseover', () => {
             const predNames = t.dependsOn
               .map((u) => {
                 const pUuid = String(u).trim().toLowerCase();

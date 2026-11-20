@@ -7,7 +7,6 @@ export function exportSvgToPng(svgEl: SVGElement, filename: string): void {
     const comp = getComputedStyle(ownerBody);
     const bgColor = comp.getPropertyValue('--ptf-bg').trim() || '#ffffff';
     const textColor = comp.getPropertyValue('--ptf-text').trim() || '#1a202c';
-    const mutedColor = comp.getPropertyValue('--ptf-text-muted').trim() || '#718096';
 
     const cloned = svgEl.cloneNode(true) as SVGElement;
     cloned.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
