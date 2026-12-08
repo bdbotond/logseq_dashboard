@@ -13,13 +13,29 @@ export class SummaryTable {
   private container: HTMLElement;
   private isSkeletonRendered = false;
 
-  constructor(container: HTMLElement, private onRefresh?: () => void) {
+  constructor(
+    container: HTMLElement,
+    private onRefresh?: () => void,
+    private onProjectChange?: (project: string) => void
+  ) {
     this.container = container;
   }
 
   public setTasks(tasks: ProjectTask[]): void {
     this.tasks = tasks;
     this.render();
+  }
+
+  public setProjectFilter(project: string, silent = true): void {
+    this.filter.project = project;
+    const projectSelect = this.container.querySelector('.ptf-filter-project') as HTMLSelectElement | null;
+    if (projectSelect) {
+      projectSelect.value = project;
+    }
+    this.renderRows();
+    if (!silent) {
+      this.onProjectChange?.(project);
+    }
   }
 
   public setFilter(partial: Partial<DashboardFilter>): void {
@@ -101,7 +117,7 @@ export class SummaryTable {
   }
 
   private updateFilterDropdowns(projects: string[], allPrios: string[]): void {
-    const projectSelect = this.container.querySelector('#ptf-filter-project') as HTMLSelectElement | null;
+    const projectSelect = this.container.querySelector('.ptf-filter-project') as HTMLSelectElement | null;
     if (projectSelect) {
       const cur = this.filter.project;
       projectSelect.innerHTML = [
@@ -110,7 +126,7 @@ export class SummaryTable {
       ].join('');
     }
 
-    const prioritySelect = this.container.querySelector('#ptf-filter-priority') as HTMLSelectElement | null;
+    const prioritySelect = this.container.querySelector('.ptf-filter-priority') as HTMLSelectElement | null;
     if (prioritySelect) {
       const cur = this.filter.priority;
       prioritySelect.innerHTML = [
@@ -134,13 +150,13 @@ export class SummaryTable {
     this.container.innerHTML = `
       <div class="ptf-filter-bar">
         <div class="ptf-filter-group">
-          <select id="ptf-filter-project" class="ptf-select ptf-filter-select">
+          <select class="ptf-select ptf-filter-select ptf-filter-project">
             ${projectSelectOptions}
           </select>
-          <select id="ptf-filter-priority" class="ptf-select ptf-filter-select">
+          <select class="ptf-select ptf-filter-select ptf-filter-priority">
             ${prioritySelectOptions}
           </select>
-          <select id="ptf-filter-status" class="ptf-select ptf-filter-select">
+          <select class="ptf-select ptf-filter-select ptf-filter-status">
             <option value="ALL" ${this.filter.status === 'ALL' ? 'selected' : ''}>All Statuses</option>
             <option value="ACTIVE" ${this.filter.status === 'ACTIVE' ? 'selected' : ''}>Active Tasks</option>
             <option value="TODO" ${this.filter.status === 'TODO' ? 'selected' : ''}>TODO</option>
@@ -152,7 +168,7 @@ export class SummaryTable {
           </select>
         </div>
         <div>
-          <input type="text" id="ptf-filter-search" class="ptf-search-input" placeholder="Search tasks or tags..." value="${escapeHtml(this.filter.search)}" />
+          <input type="text" class="ptf-search-input ptf-filter-search" placeholder="Search tasks or tags..." value="${escapeHtml(this.filter.search)}" />
         </div>
       </div>
       <div class="ptf-table-container">
@@ -169,31 +185,32 @@ export class SummaryTable {
               <th class="ptf-th-action" style="width: 76px; text-align: center;">Action</th>
             </tr>
           </thead>
-          <tbody id="ptf-table-tbody"></tbody>
+          <tbody class="ptf-table-tbody"></tbody>
         </table>
       </div>
     `;
 
     // Filters event listeners
-    const projectSelect = this.container.querySelector('#ptf-filter-project') as HTMLSelectElement | null;
+    const projectSelect = this.container.querySelector('.ptf-filter-project') as HTMLSelectElement | null;
     projectSelect?.addEventListener('change', () => {
       this.filter.project = projectSelect.value;
       this.renderRows();
+      this.onProjectChange?.(this.filter.project);
     });
 
-    const prioritySelect = this.container.querySelector('#ptf-filter-priority') as HTMLSelectElement | null;
+    const prioritySelect = this.container.querySelector('.ptf-filter-priority') as HTMLSelectElement | null;
     prioritySelect?.addEventListener('change', () => {
       this.filter.priority = prioritySelect.value;
       this.renderRows();
     });
 
-    const statusSelect = this.container.querySelector('#ptf-filter-status') as HTMLSelectElement | null;
+    const statusSelect = this.container.querySelector('.ptf-filter-status') as HTMLSelectElement | null;
     statusSelect?.addEventListener('change', () => {
       this.filter.status = statusSelect.value;
       this.renderRows();
     });
 
-    const searchInput = this.container.querySelector('#ptf-filter-search') as HTMLInputElement | null;
+    const searchInput = this.container.querySelector('.ptf-filter-search') as HTMLInputElement | null;
     searchInput?.addEventListener('input', () => {
       this.filter.search = searchInput.value;
       this.renderRows();
@@ -210,7 +227,7 @@ export class SummaryTable {
   }
 
   private renderRows(): void {
-    const tbody = this.container.querySelector('#ptf-table-tbody') as HTMLElement | null;
+    const tbody = this.container.querySelector('.ptf-table-tbody') as HTMLElement | null;
     if (!tbody) return;
 
     let filtered = this.tasks.filter((t) => {
@@ -405,7 +422,8 @@ export class SummaryTable {
         const title = (btn as HTMLElement).dataset.title || 'this task';
         if (!uuid) return;
 
-        const ok = window.confirm(`Delete task "${title}"?`);
+        const win = this.container.ownerDocument?.defaultView || window;
+        const ok = win.confirm(`Delete task "${title}"?`);
         if (!ok) return;
 
         await this.logseqService.deleteTask(uuid);

@@ -1,9 +1,14 @@
 import { LogseqService } from '../services/logseqService';
+import { TaskWatcher } from '../services/taskWatcher';
 import { ProjectTask } from '../types';
 import { MindmapViewer } from './mindmap';
 import { SummaryTable } from './summaryTable';
 import { GanttChart } from './ganttChart';
+import { QuickCaptureModal } from './quickCaptureModal';
 import { ICONS } from './icons';
+
+export type DashboardLayoutMode = 'TABS' | 'STACKED';
+export type DashboardTab = 'TABLE' | 'MINDMAP' | 'GANTT';
 
 const getHostDoc = (): Document | null => {
   try {
@@ -28,9 +33,24 @@ export class DashboardRenderer {
   private activeSlots = new Set<string>();
   private slotIntervals = new Map<string, ReturnType<typeof setInterval>>();
 
+  private layoutMode: DashboardLayoutMode = 'TABS';
+  private modalTab: DashboardTab = 'TABLE';
+  private modalProject: string = 'ALL';
+  private slotTabs = new Map<string, DashboardTab>();
+  private slotProjects = new Map<string, string>();
+
   private macroSummaryTables = new Map<string, SummaryTable>();
   private macroMindmapViewers = new Map<string, MindmapViewer>();
   private macroGanttCharts = new Map<string, GanttChart>();
+
+  private constructor() {
+    try {
+      const saved = localStorage.getItem('ptf_dashboard_layout');
+      if (saved === 'TABS' || saved === 'STACKED') {
+        this.layoutMode = saved;
+      }
+    } catch {}
+  }
 
   public static getInstance(): DashboardRenderer {
     if (!DashboardRenderer.instance) {
@@ -39,11 +59,19 @@ export class DashboardRenderer {
     return DashboardRenderer.instance;
   }
 
+  private setLayoutMode(mode: DashboardLayoutMode): void {
+    this.layoutMode = mode;
+    try {
+      localStorage.setItem('ptf_dashboard_layout', mode);
+    } catch {}
+  }
+
   public recordSlot(slot: string): void {
     this.activeSlots.add(slot);
   }
 
   public async refreshAllSlots(preloadedTasks?: ProjectTask[]): Promise<void> {
+    TaskWatcher.getInstance().cancelPendingRefresh();
     if (this.activeSlots.size === 0 && !this.summaryTable) return;
 
     this.tasks = preloadedTasks ?? (await this.logseqService.fetchTasksForDashboard());
@@ -64,6 +92,8 @@ export class DashboardRenderer {
           this.macroSummaryTables.delete(slot);
           this.macroMindmapViewers.delete(slot);
           this.macroGanttCharts.delete(slot);
+          this.slotTabs.delete(slot);
+          this.slotProjects.delete(slot);
           continue;
         }
 
@@ -139,16 +169,60 @@ export class DashboardRenderer {
     }
   }
 
+  private applyLayoutVisibility(
+    rootEl: ParentNode,
+    tableMount: HTMLElement | null,
+    mmMount: HTMLElement | null,
+    ganttMount: HTMLElement | null,
+    activeTab: DashboardTab
+  ): void {
+    const isTabs = this.layoutMode === 'TABS';
+    const tabsBar = rootEl.querySelector('.ptf-tabs-bar') as HTMLElement | null;
+    if (tabsBar) tabsBar.style.display = isTabs ? 'flex' : 'none';
+
+    rootEl.querySelectorAll('.ptf-section-divider').forEach((div) => {
+      (div as HTMLElement).style.display = isTabs ? 'none' : 'flex';
+    });
+
+    if (tableMount) {
+      tableMount.style.display = !isTabs || activeTab === 'TABLE' ? 'block' : 'none';
+    }
+    if (mmMount) {
+      mmMount.style.display = !isTabs || activeTab === 'MINDMAP' ? 'block' : 'none';
+    }
+    if (ganttMount) {
+      ganttMount.style.display = !isTabs || activeTab === 'GANTT' ? 'block' : 'none';
+    }
+
+    rootEl.querySelectorAll('.ptf-tab-btn').forEach((btn) => {
+      const t = (btn as HTMLElement).dataset.tab as DashboardTab;
+      if (t === activeTab) btn.classList.add('active');
+      else btn.classList.remove('active');
+    });
+
+    const toggleBtn = rootEl.querySelector('.ptf-layout-toggle') as HTMLElement | null;
+    if (toggleBtn) {
+      toggleBtn.textContent = isTabs ? 'Stacked View' : 'Tabbed View';
+      toggleBtn.title = isTabs ? 'Show all sections stacked vertically' : 'Switch to tabbed view';
+    }
+  }
+
   /**
    * Render the in-page macro renderer slot for {{renderer :project-dashboard}}
-   * Matches the exact layout, components, and visuals of the modal view.
    */
   public async renderMacroSlot(slot: string): Promise<void> {
     this.recordSlot(slot);
+    this.macroMindmapViewers.get(slot)?.destroy();
+    this.macroGanttCharts.get(slot)?.destroy();
+    this.macroSummaryTables.delete(slot);
+    this.macroMindmapViewers.delete(slot);
+    this.macroGanttCharts.delete(slot);
+
     this.tasks = await this.logseqService.fetchTasksForDashboard();
+    const activeTab = this.slotTabs.get(slot) || 'TABLE';
 
     const template = `
-      <div class="ptf-dashboard-card">
+      <div class="ptf-dashboard-card" id="ptf-macro-card-${slot}">
         <!-- Dashboard Header -->
         <div class="ptf-dashboard-header">
           <div class="ptf-dashboard-title">
@@ -157,6 +231,9 @@ export class DashboardRenderer {
             <span class="ptf-task-count" id="ptf-macro-count-${slot}">${this.tasks.length} tasks</span>
           </div>
           <div class="ptf-dashboard-actions">
+            <button type="button" class="ptf-btn ptf-btn-secondary ptf-btn-sm ptf-layout-toggle" title="Toggle Tabbed or Stacked layout">
+              ${this.layoutMode === 'TABS' ? 'Stacked View' : 'Tabbed View'}
+            </button>
             <button class="ptf-btn ptf-btn-primary ptf-btn-sm" data-on-click="openQuickCapture" title="Capture a new task">
               ${ICONS.plus} Quick Task
             </button>
@@ -169,9 +246,15 @@ export class DashboardRenderer {
           </div>
         </div>
 
+        <div class="ptf-tabs-bar" style="display: ${this.layoutMode === 'TABS' ? 'flex' : 'none'};">
+          <button type="button" class="ptf-tab-btn ${activeTab === 'TABLE' ? 'active' : ''}" data-tab="TABLE">Summary Table</button>
+          <button type="button" class="ptf-tab-btn ${activeTab === 'MINDMAP' ? 'active' : ''}" data-tab="MINDMAP">${ICONS.sitemap} Mindmap</button>
+          <button type="button" class="ptf-tab-btn ${activeTab === 'GANTT' ? 'active' : ''}" data-tab="GANTT">${ICONS.calendar} Gantt Schedule</button>
+        </div>
+
         <div style="display: flex; flex-direction: column; background: var(--ptf-bg);">
           <!-- Summary Table Section -->
-          <div id="ptf-macro-table-${slot}" style="width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box;"></div>
+          <div id="ptf-macro-table-${slot}" style="width: 100%; max-width: 100%; min-width: 0; flex-shrink: 0; box-sizing: border-box;"></div>
 
           <!-- Mindmap Divider -->
           <div class="ptf-section-divider">
@@ -182,7 +265,7 @@ export class DashboardRenderer {
           </div>
 
           <!-- Mindmap Section -->
-          <div id="ptf-macro-mindmap-${slot}" style="height: 480px; min-height: 400px; width: 100%; max-width: 100%; min-width: 0; position: relative; overflow: hidden; box-sizing: border-box;"></div>
+          <div id="ptf-macro-mindmap-${slot}" style="height: 480px; min-height: 400px; flex-shrink: 0; width: 100%; max-width: 100%; min-width: 0; position: relative; overflow: hidden; box-sizing: border-box;"></div>
 
           <!-- Gantt Divider -->
           <div class="ptf-section-divider">
@@ -193,7 +276,7 @@ export class DashboardRenderer {
           </div>
 
           <!-- Gantt Section -->
-          <div id="ptf-macro-gantt-${slot}" style="min-height: 440px; width: 100%; max-width: 100%; min-width: 0; position: relative; padding: 12px 16px; overflow: hidden; box-sizing: border-box;"></div>
+          <div id="ptf-macro-gantt-${slot}" style="min-height: 440px; flex-shrink: 0; width: 100%; max-width: 100%; min-width: 0; position: relative; padding: 12px 16px; overflow: hidden; box-sizing: border-box;"></div>
         </div>
       </div>
     `;
@@ -216,30 +299,79 @@ export class DashboardRenderer {
     let attempts = 0;
     const interval = setInterval(() => {
       this.constrainHostSlot(slot);
+      const cardEl = getDocEl<HTMLElement>(`ptf-macro-card-${slot}`);
       const tableMount = getDocEl<HTMLElement>(`ptf-macro-table-${slot}`);
       const mmMount = getDocEl<HTMLElement>(`ptf-macro-mindmap-${slot}`);
       const ganttMount = getDocEl<HTMLElement>(`ptf-macro-gantt-${slot}`);
 
-      if ((tableMount && mmMount && ganttMount) || ++attempts >= 25) {
+      if ((cardEl && tableMount && mmMount && ganttMount) || ++attempts >= 25) {
         clearInterval(interval);
         this.slotIntervals.delete(slot);
+        if (!cardEl) return;
+
+        const savedProj = this.slotProjects.get(slot) || 'ALL';
+        const syncProject = (source: 'TABLE' | 'MINDMAP' | 'GANTT', project: string) => {
+          this.slotProjects.set(slot, project);
+          if (source !== 'TABLE') this.macroSummaryTables.get(slot)?.setProjectFilter(project, true);
+          if (source !== 'MINDMAP') this.macroMindmapViewers.get(slot)?.setProjectFilter(project, true);
+          if (source !== 'GANTT') this.macroGanttCharts.get(slot)?.setProjectFilter(project, true);
+        };
+
         if (tableMount) {
-          const table = new SummaryTable(tableMount, () => this.refreshAllSlots());
+          const table = new SummaryTable(
+            tableMount,
+            () => this.refreshAllSlots(),
+            (proj) => syncProject('TABLE', proj)
+          );
+          if (savedProj !== 'ALL') table.setProjectFilter(savedProj, true);
           table.setTasks(this.tasks);
           this.macroSummaryTables.set(slot, table);
         }
         if (mmMount) {
           this.macroMindmapViewers.get(slot)?.destroy();
-          const mm = new MindmapViewer(mmMount);
+          const mm = new MindmapViewer(
+            mmMount,
+            () => this.refreshAllSlots(),
+            (proj) => syncProject('MINDMAP', proj)
+          );
+          if (savedProj !== 'ALL') mm.setProjectFilter(savedProj, true);
           mm.setTasks(this.tasks);
           this.macroMindmapViewers.set(slot, mm);
         }
         if (ganttMount) {
           this.macroGanttCharts.get(slot)?.destroy();
-          const gantt = new GanttChart(ganttMount);
+          const gantt = new GanttChart(ganttMount, (proj) => syncProject('GANTT', proj));
+          if (savedProj !== 'ALL') gantt.setProjectFilter(savedProj, true);
           gantt.setTasks(this.tasks);
           this.macroGanttCharts.set(slot, gantt);
         }
+
+        const currentTab = this.slotTabs.get(slot) || 'TABLE';
+        this.applyLayoutVisibility(cardEl, tableMount, mmMount, ganttMount, currentTab);
+
+        cardEl.querySelectorAll('.ptf-tab-btn').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const tab = (btn as HTMLElement).dataset.tab as DashboardTab;
+            if (!tab) return;
+            this.slotTabs.set(slot, tab);
+            this.applyLayoutVisibility(cardEl, tableMount, mmMount, ganttMount, tab);
+            if (tab === 'MINDMAP') this.macroMindmapViewers.get(slot)?.refreshViewport();
+            if (tab === 'GANTT') this.macroGanttCharts.get(slot)?.render();
+          });
+        });
+
+        cardEl.querySelector('.ptf-layout-toggle')?.addEventListener('click', () => {
+          const nextMode: DashboardLayoutMode = this.layoutMode === 'TABS' ? 'STACKED' : 'TABS';
+          this.setLayoutMode(nextMode);
+          const tab = this.slotTabs.get(slot) || 'TABLE';
+          this.applyLayoutVisibility(cardEl, tableMount, mmMount, ganttMount, tab);
+          if (nextMode === 'STACKED' || tab === 'MINDMAP') {
+            this.macroMindmapViewers.get(slot)?.refreshViewport();
+          }
+          if (nextMode === 'STACKED' || tab === 'GANTT') {
+            this.macroGanttCharts.get(slot)?.render();
+          }
+        });
       }
     }, 40);
     this.slotIntervals.set(slot, interval);
@@ -281,14 +413,24 @@ export class DashboardRenderer {
               <span class="ptf-task-count" id="ptf-modal-task-count">${this.tasks.length} tasks</span>
             </div>
             <div style="display: flex; align-items: center; gap: 8px;">
+              <button type="button" class="ptf-btn ptf-btn-secondary ptf-btn-sm ptf-layout-toggle" title="Toggle Tabbed or Stacked layout">
+                ${this.layoutMode === 'TABS' ? 'Stacked View' : 'Tabbed View'}
+              </button>
+              <button type="button" class="ptf-btn ptf-btn-primary ptf-btn-sm" id="ptf-btn-quick-task-modal">${ICONS.plus} Quick Task</button>
               <button class="ptf-btn ptf-btn-secondary ptf-btn-sm" id="ptf-btn-refresh-modal">${ICONS.refresh} Refresh</button>
               <button class="ptf-modal-close" id="ptf-btn-close-dash" title="Close">&times;</button>
             </div>
           </div>
 
+          <div class="ptf-tabs-bar" style="display: ${this.layoutMode === 'TABS' ? 'flex' : 'none'};">
+            <button type="button" class="ptf-tab-btn ${this.modalTab === 'TABLE' ? 'active' : ''}" data-tab="TABLE">Summary Table</button>
+            <button type="button" class="ptf-tab-btn ${this.modalTab === 'MINDMAP' ? 'active' : ''}" data-tab="MINDMAP">${ICONS.sitemap} Mindmap</button>
+            <button type="button" class="ptf-tab-btn ${this.modalTab === 'GANTT' ? 'active' : ''}" data-tab="GANTT">${ICONS.calendar} Gantt Schedule</button>
+          </div>
+
           <div style="flex: 1; overflow-y: auto; display: flex; flex-direction: column; background: var(--ptf-bg);" id="ptf-dashboard-content">
             <!-- Summary Table Section -->
-            <div id="ptf-modal-table-mount" style="width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box;"></div>
+            <div id="ptf-modal-table-mount" style="width: 100%; max-width: 100%; min-width: 0; flex-shrink: 0; box-sizing: border-box;"></div>
 
             <!-- Mindmap Divider -->
             <div class="ptf-section-divider">
@@ -299,7 +441,7 @@ export class DashboardRenderer {
             </div>
 
             <!-- Mindmap Section -->
-            <div id="ptf-modal-mindmap-mount" style="height: 480px; min-height: 400px; width: 100%; max-width: 100%; min-width: 0; position: relative; overflow: hidden; box-sizing: border-box;"></div>
+            <div id="ptf-modal-mindmap-mount" style="height: 480px; min-height: 400px; flex-shrink: 0; width: 100%; max-width: 100%; min-width: 0; position: relative; overflow: hidden; box-sizing: border-box;"></div>
 
             <!-- Gantt Divider -->
             <div class="ptf-section-divider">
@@ -310,7 +452,7 @@ export class DashboardRenderer {
             </div>
 
             <!-- Gantt Section -->
-            <div id="ptf-modal-gantt-mount" style="min-height: 440px; width: 100%; max-width: 100%; min-width: 0; position: relative; padding: 12px 16px; overflow: hidden; box-sizing: border-box;"></div>
+            <div id="ptf-modal-gantt-mount" style="min-height: 440px; flex-shrink: 0; width: 100%; max-width: 100%; min-width: 0; position: relative; padding: 12px 16px; overflow: hidden; box-sizing: border-box;"></div>
           </div>
         </div>
       </div>
@@ -333,17 +475,65 @@ export class DashboardRenderer {
     const mindmapMount = this.container.querySelector('#ptf-modal-mindmap-mount') as HTMLElement;
     const ganttMount = this.container.querySelector('#ptf-modal-gantt-mount') as HTMLElement;
     const refreshBtn = this.container.querySelector('#ptf-btn-refresh-modal') as HTMLElement;
+    const quickTaskBtn = this.container.querySelector('#ptf-btn-quick-task-modal') as HTMLElement;
 
-    this.summaryTable = new SummaryTable(tableMount, () => this.refreshAllSlots());
+    const syncModalProject = (source: 'TABLE' | 'MINDMAP' | 'GANTT', project: string) => {
+      this.modalProject = project;
+      if (source !== 'TABLE') this.summaryTable?.setProjectFilter(project, true);
+      if (source !== 'MINDMAP') this.mindmapViewer?.setProjectFilter(project, true);
+      if (source !== 'GANTT') this.ganttChart?.setProjectFilter(project, true);
+    };
+
+    this.summaryTable = new SummaryTable(
+      tableMount,
+      () => this.refreshAllSlots(),
+      (proj) => syncModalProject('TABLE', proj)
+    );
+    if (this.modalProject !== 'ALL') this.summaryTable.setProjectFilter(this.modalProject, true);
     this.summaryTable.setTasks(this.tasks);
 
-    this.mindmapViewer = new MindmapViewer(mindmapMount);
+    this.mindmapViewer = new MindmapViewer(
+      mindmapMount,
+      () => this.refreshAllSlots(),
+      (proj) => syncModalProject('MINDMAP', proj)
+    );
+    if (this.modalProject !== 'ALL') this.mindmapViewer.setProjectFilter(this.modalProject, true);
     this.mindmapViewer.setTasks(this.tasks);
 
     if (ganttMount) {
-      this.ganttChart = new GanttChart(ganttMount);
+      this.ganttChart = new GanttChart(ganttMount, (proj) => syncModalProject('GANTT', proj));
+      if (this.modalProject !== 'ALL') this.ganttChart.setProjectFilter(this.modalProject, true);
       this.ganttChart.setTasks(this.tasks);
     }
+
+    this.applyLayoutVisibility(overlay, tableMount, mindmapMount, ganttMount, this.modalTab);
+
+    overlay.querySelectorAll('.ptf-tab-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tab = (btn as HTMLElement).dataset.tab as DashboardTab;
+        if (!tab) return;
+        this.modalTab = tab;
+        this.applyLayoutVisibility(overlay, tableMount, mindmapMount, ganttMount, tab);
+        if (tab === 'MINDMAP') this.mindmapViewer?.refreshViewport();
+        if (tab === 'GANTT') this.ganttChart?.render();
+      });
+    });
+
+    overlay.querySelector('.ptf-layout-toggle')?.addEventListener('click', () => {
+      const nextMode: DashboardLayoutMode = this.layoutMode === 'TABS' ? 'STACKED' : 'TABS';
+      this.setLayoutMode(nextMode);
+      this.applyLayoutVisibility(overlay, tableMount, mindmapMount, ganttMount, this.modalTab);
+      if (nextMode === 'STACKED' || this.modalTab === 'MINDMAP') {
+        this.mindmapViewer?.refreshViewport();
+      }
+      if (nextMode === 'STACKED' || this.modalTab === 'GANTT') {
+        this.ganttChart?.render();
+      }
+    });
+
+    quickTaskBtn?.addEventListener('click', async () => {
+      await new QuickCaptureModal(container).open();
+    });
 
     const close = () => this.closeModal(true);
 

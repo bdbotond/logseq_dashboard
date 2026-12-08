@@ -3,7 +3,8 @@
  */
 export function exportSvgToPng(svgEl: SVGElement, filename: string): void {
   try {
-    const ownerBody = svgEl.ownerDocument?.body || document.body;
+    const doc = svgEl.ownerDocument || document;
+    const ownerBody = doc.body || document.body;
     const comp = getComputedStyle(ownerBody);
     const bgColor = comp.getPropertyValue('--ptf-bg').trim() || '#ffffff';
     const textColor = comp.getPropertyValue('--ptf-text').trim() || '#1a202c';
@@ -15,12 +16,19 @@ export function exportSvgToPng(svgEl: SVGElement, filename: string): void {
     // to prevent browser SecurityError / tainted canvas during rasterization
     const foreignObjects = Array.from(cloned.querySelectorAll('foreignObject'));
     foreignObjects.forEach((fo) => {
+      const checkboxes = Array.from(fo.querySelectorAll('input[type="checkbox"]'));
+      checkboxes.forEach((cb) => {
+        const isChecked = cb.hasAttribute('checked') || (cb as HTMLInputElement).checked;
+        const marker = doc.createTextNode(isChecked ? '☑ ' : '☐ ');
+        cb.parentNode?.replaceChild(marker, cb);
+      });
+
       const foX = parseFloat(fo.getAttribute('x') || '0');
       const foY = parseFloat(fo.getAttribute('y') || '0');
       const foH = parseFloat(fo.getAttribute('height') || '20');
       const text = (fo.textContent || '').trim();
 
-      const textEl = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+      const textEl = doc.createElementNS('http://www.w3.org/2000/svg', 'text');
       textEl.setAttribute('x', String(foX));
       textEl.setAttribute('y', String(foY + Math.max(13, foH * 0.72)));
       textEl.setAttribute('font-family', '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif');
@@ -32,7 +40,7 @@ export function exportSvgToPng(svgEl: SVGElement, filename: string): void {
         const parts = text.split(/(\[↳[^\]]+\])/g);
         for (const part of parts) {
           if (!part) continue;
-          const tspan = document.createElementNS('http://www.w3.org/2000/svg', 'tspan');
+          const tspan = doc.createElementNS('http://www.w3.org/2000/svg', 'tspan');
           tspan.textContent = part;
           if (part.startsWith('[↳ Depends') || part.startsWith('[↳ Depended')) {
             tspan.setAttribute('fill', '#dd6b20');
@@ -121,7 +129,7 @@ export function exportSvgToPng(svgEl: SVGElement, filename: string): void {
     .markmap-link { fill: none !important; }
     `;
 
-    const styleEl = document.createElementNS('http://www.w3.org/2000/svg', 'style');
+    const styleEl = doc.createElementNS('http://www.w3.org/2000/svg', 'style');
     styleEl.textContent = cssBlock;
     cloned.insertBefore(styleEl, cloned.firstChild);
 
@@ -131,13 +139,13 @@ export function exportSvgToPng(svgEl: SVGElement, filename: string): void {
     const url = URL.createObjectURL(blob);
 
     const triggerDownload = (downloadUrl: string, ext: string) => {
-      const a = document.createElement('a');
+      const a = doc.createElement('a');
       a.href = downloadUrl;
       const base = filename.replace(/\.(png|svg)$/i, '');
       a.download = `${base}.${ext}`;
-      document.body.appendChild(a);
+      doc.body.appendChild(a);
       a.click();
-      document.body.removeChild(a);
+      doc.body.removeChild(a);
       setTimeout(() => URL.revokeObjectURL(downloadUrl), 5000);
     };
 
@@ -146,7 +154,7 @@ export function exportSvgToPng(svgEl: SVGElement, filename: string): void {
       try {
         // ponytail: cap at 16000px max canvas dimension to stay under Chromium 16384px limit
         const scale = Math.min(2, 16000 / Math.max(width, height, 1));
-        const canvas = document.createElement('canvas');
+        const canvas = doc.createElement('canvas');
         canvas.width = Math.max(1, Math.round(width * scale));
         canvas.height = Math.max(1, Math.round(height * scale));
         const ctx = canvas.getContext('2d');

@@ -16,6 +16,13 @@ export class TaskWatcher {
     return TaskWatcher.instance;
   }
 
+  public cancelPendingRefresh(): void {
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer);
+      this.debounceTimer = null;
+    }
+  }
+
   public async init(): Promise<void> {
     if (this.isInitialized) return;
     this.isInitialized = true;

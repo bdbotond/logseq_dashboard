@@ -1,5 +1,11 @@
 import { CreateTaskParams, ProjectLogEntry, ProjectTask, TaskDependency, TaskStatus } from '../types';
 
+export function normalizeProjectName(raw?: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed || trimmed.toLowerCase() === 'general') return 'General';
+  return trimmed;
+}
+
 export function cleanTaskTitle(content: string, priorityCategories: string[] = []): string {
   let title = content
     .replace(/^(TODO|DOING|DONE|LATER|NOW|WAITING|CANCELLED|CANCELED)\s+/i, '')
@@ -100,10 +106,10 @@ export class LogseqService {
     return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16).replace('T', ' ');
   }
 
-  public async getAllProjects(): Promise<string[]> {
+  public async getAllProjects(preloadedTasks?: ProjectTask[]): Promise<string[]> {
     try {
       // Suggest project names from already tracked tasks first
-      const tasks = await this.fetchTasksForDashboard();
+      const tasks = preloadedTasks ?? (await this.fetchTasksForDashboard());
       const projectSet = new Set<string>();
       for (const t of tasks) {
         if (t.project && t.project !== 'General') {
@@ -135,6 +141,30 @@ export class LogseqService {
     } catch (err) {
       console.error('[ProjectTaskFlow] Error fetching projects:', err);
       return [];
+    }
+  }
+
+  public async getActivePageProject(): Promise<string | null> {
+    try {
+      const page: any = await logseq.Editor.getCurrentPage();
+      if (!page) return null;
+      if (page['journal?']) return null;
+      const rawName = String(page.originalName || page['original-name'] || page.name || '').trim();
+      if (!rawName) return null;
+      if (/^\d{4}[-_]\d{2}[-_]\d{2}/.test(rawName)) return null;
+      const lower = rawName.toLowerCase();
+      if (
+        lower === 'projects & tasks' ||
+        lower === 'general' ||
+        lower === 'templates' ||
+        lower.startsWith('contents') ||
+        lower.startsWith('logseq/')
+      ) {
+        return null;
+      }
+      return rawName;
+    } catch {
+      return null;
     }
   }
 
@@ -195,19 +225,20 @@ export class LogseqService {
 
   public async appendProjectLog(projectName: string, entry: ProjectLogEntry): Promise<void> {
     try {
-      if (projectName === 'General') return;
+      const normalized = normalizeProjectName(projectName);
+      if (normalized === 'General') return;
 
-      let projectPage = await logseq.Editor.getPage(projectName);
+      let projectPage = await logseq.Editor.getPage(normalized);
       if (!projectPage) {
-        projectPage = await logseq.Editor.createPage(projectName);
+        projectPage = await logseq.Editor.createPage(normalized, {}, { redirect: false });
       }
 
-      const blocks = await logseq.Editor.getPageBlocksTree(projectName);
+      const blocks = await logseq.Editor.getPageBlocksTree(normalized);
       let logSectionBlock = blocks ? blocks.find((b: any) => b.content && b.content.trim().startsWith('## Project Log')) : null;
 
       if (!logSectionBlock) {
         logSectionBlock = await logseq.Editor.appendBlockInPage(
-          projectName,
+          normalized,
           '## Project Log\nAutomated audit history of tasks and milestones'
         );
       }
@@ -252,11 +283,13 @@ export class LogseqService {
 
   public async addTaskToProject(params: CreateTaskParams): Promise<void> {
     try {
+      const project = normalizeProjectName(params.project);
+
       // Ensure the project page exists if it is a real project name
-      if (params.project && params.project !== 'General') {
-        const existingPage = await logseq.Editor.getPage(params.project);
+      if (project !== 'General') {
+        const existingPage = await logseq.Editor.getPage(project);
         if (!existingPage) {
-          await logseq.Editor.createPage(params.project, {}, { redirect: false });
+          await logseq.Editor.createPage(project, {}, { redirect: false });
         }
       }
 
@@ -271,7 +304,7 @@ export class LogseqService {
       const scheduledStr = params.scheduled ? `\nSCHEDULED: ${getLogseqDate(params.scheduled, params.repeating)}` : '';
       const deadlineStr = params.deadline ? `\nDEADLINE: ${getLogseqDate(params.deadline, !params.scheduled ? params.repeating : undefined)}` : '';
       const priorityTag = params.priority ? (params.priority.includes(' ') ? ` #[[${params.priority}]]` : ` #${params.priority}`) : '';
-      const projectTag = params.project !== 'General' ? ` #[[${params.project}]]` : '';
+      const projectTag = project !== 'General' ? ` #[[${project}]]` : '';
       const taskLine = `${params.status} ${params.title}${priorityTag}${projectTag}${scheduledStr}${deadlineStr}`;
 
       const masterPageName = 'Projects & Tasks';
@@ -280,7 +313,7 @@ export class LogseqService {
       let insertedUuid = '';
       if (masterPage) {
         const blocks = await logseq.Editor.getPageBlocksTree(masterPageName);
-        const targetHeading = params.project !== 'General' ? `### [[${params.project}]]` : '### General Tasks';
+        const targetHeading = project !== 'General' ? `### [[${project}]]` : '### General Tasks';
         let projectBlock = blocks ? this.findProjectHeadingBlock(blocks, targetHeading) : null;
         if (!projectBlock) {
           projectBlock = await logseq.Editor.appendBlockInPage(masterPageName, targetHeading);
@@ -291,8 +324,8 @@ export class LogseqService {
           if (inserted) {
             insertedUuid = inserted.uuid;
             await logseq.Editor.upsertBlockProperty(inserted.uuid, 'created-at', this.getTimestamp());
-            if (params.project !== 'General') {
-              await logseq.Editor.upsertBlockProperty(inserted.uuid, 'project', params.project);
+            if (project !== 'General') {
+              await logseq.Editor.upsertBlockProperty(inserted.uuid, 'project', project);
             }
             if (params.priority) {
               await logseq.Editor.upsertBlockProperty(inserted.uuid, 'priority', params.priority);
@@ -304,17 +337,17 @@ export class LogseqService {
           }
         }
       } else {
-        const targetPage = params.project !== 'General' ? params.project : 'Projects & Tasks';
+        const targetPage = project !== 'General' ? project : 'Projects & Tasks';
         let projectPage = await logseq.Editor.getPage(targetPage);
         if (!projectPage) {
-          projectPage = await logseq.Editor.createPage(targetPage);
+          projectPage = await logseq.Editor.createPage(targetPage, {}, { redirect: false });
         }
         const inserted = await logseq.Editor.appendBlockInPage(targetPage, taskLine);
         if (inserted) {
           insertedUuid = inserted.uuid;
           await logseq.Editor.upsertBlockProperty(inserted.uuid, 'created-at', this.getTimestamp());
-          if (params.project !== 'General') {
-            await logseq.Editor.upsertBlockProperty(inserted.uuid, 'project', params.project);
+          if (project !== 'General') {
+            await logseq.Editor.upsertBlockProperty(inserted.uuid, 'project', project);
           }
           if (params.priority) {
             await logseq.Editor.upsertBlockProperty(inserted.uuid, 'priority', params.priority);
@@ -333,23 +366,23 @@ export class LogseqService {
         }
       }
 
-      if (params.project !== 'General') {
+      if (project !== 'General') {
         const detailParts: string[] = [`Initial status: ${params.status}`];
         if (params.priority) detailParts.push(`Priority: #${params.priority}`);
         if (params.scheduled) detailParts.push(`Scheduled: ${params.scheduled}`);
-        if (params.repeating) detailParts.push(`Repeats: ${params.repeating}`);
+        if (params.repeating && (params.scheduled || params.deadline)) detailParts.push(`Repeats: ${params.repeating}`);
         if (params.deadline) detailParts.push(`Deadline: ${params.deadline}`);
         if (params.dependsOn && params.dependsOn.length > 0) {
           detailParts.push(`Depends on: ${params.dependsOn.map((d) => d.title).join(', ')}`);
         }
 
-        await this.appendProjectLog(params.project, {
+        await this.appendProjectLog(project, {
           timestamp: this.getTimestamp(),
           taskTitle: params.title,
           action: 'ADDED',
           details: detailParts.join(', '),
         });
-        logseq.UI.showMsg(`Task added to [[${params.project}]]`, 'success');
+        logseq.UI.showMsg(`Task added to [[${project}]]`, 'success');
       } else {
         logseq.UI.showMsg(`Task added`, 'success');
       }

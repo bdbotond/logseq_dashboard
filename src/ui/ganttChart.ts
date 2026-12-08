@@ -35,7 +35,10 @@ export class GanttChart {
   private selectedProject: string = 'ALL';
   private isRendering = false;
 
-  constructor(container: HTMLElement) {
+  constructor(
+    container: HTMLElement,
+    private onProjectChange?: (project: string) => void
+  ) {
     this.container = container;
   }
 
@@ -55,9 +58,12 @@ export class GanttChart {
     this.render();
   }
 
-  public setProjectFilter(project: string): void {
+  public setProjectFilter(project: string, silent = true): void {
     this.selectedProject = project;
     this.render();
+    if (!silent) {
+      this.onProjectChange?.(project);
+    }
   }
 
   public destroy(): void {
@@ -561,6 +567,7 @@ export class GanttChart {
     projSelect?.addEventListener('change', () => {
       this.selectedProject = projSelect.value;
       this.render();
+      this.onProjectChange?.(this.selectedProject);
     });
 
     // Handle export chart as PNG

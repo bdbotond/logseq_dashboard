@@ -1,5 +1,5 @@
 import { DashboardRenderer } from './dashboardRenderer';
-import { LogseqService } from '../services/logseqService';
+import { LogseqService, normalizeProjectName } from '../services/logseqService';
 import { TaskDependency, TaskStatus } from '../types';
 import { ICONS, escapeHtml } from './icons';
 
@@ -29,10 +29,11 @@ export class QuickCaptureModal {
     this.cleanupListeners();
     DashboardRenderer.getInstance().closeModal(false);
 
-    const [projects, allTasks] = await Promise.all([
-      this.logseqService.getAllProjects(),
+    const [allTasks, activeProject] = await Promise.all([
       this.logseqService.fetchTasksForDashboard(),
+      this.logseqService.getActivePageProject(),
     ]);
+    const projects = await this.logseqService.getAllProjects(allTasks);
 
     // Default scheduled date to one week forward
     const nextWeek = new Date();
@@ -40,7 +41,7 @@ export class QuickCaptureModal {
     const pad = (n: number) => n.toString().padStart(2, '0');
     const defaultScheduled = `${nextWeek.getFullYear()}-${pad(nextWeek.getMonth() + 1)}-${pad(nextWeek.getDate())}`;
 
-    const defaultProject = projects.length > 0 ? projects[0] : '';
+    const defaultProject = activeProject || '';
 
     this.container.innerHTML = `
       <div class="ptf-modal-overlay" id="ptf-quick-capture-overlay">
@@ -240,22 +241,30 @@ export class QuickCaptureModal {
     const projectList = document.getElementById('ptf-project-list') as HTMLElement;
     const titleInput = document.getElementById('ptf-task-title') as HTMLInputElement;
 
-    setTimeout(() => titleInput?.focus(), 60);
+    setTimeout(() => (defaultProject ? titleInput : projectInput)?.focus(), 60);
+
+    let isProjectDirty = false;
 
     // Render filtered dropdown
     const renderDropdown = (query: string) => {
       const q = query.trim().toLowerCase();
       const filtered = projects.filter((p) => p.toLowerCase().includes(q));
-      const hasExactMatch = projects.some((p) => p.toLowerCase() === q);
+      const hasExactMatch = q === 'general' || projects.some((p) => p.toLowerCase() === q);
 
       let itemsHtml = '';
-      filtered.forEach((p, idx) => {
-        itemsHtml += `<div class="ptf-combobox-item" data-index="${idx}" data-value="${escapeHtml(p)}">${escapeHtml(p)}</div>`;
+      let idx = 0;
+
+      if (!q || 'general'.includes(q)) {
+        itemsHtml += `<div class="ptf-combobox-item" data-index="${idx++}" data-value="General">General <span style="font-size: 11px; color: var(--ptf-text-muted);">(No Project Page)</span></div>`;
+      }
+
+      filtered.forEach((p) => {
+        itemsHtml += `<div class="ptf-combobox-item" data-index="${idx++}" data-value="${escapeHtml(p)}">${escapeHtml(p)}</div>`;
       });
 
       if (query.trim() && !hasExactMatch) {
         const trimmedQ = escapeHtml(query.trim());
-        itemsHtml += `<div class="ptf-combobox-item ptf-combobox-item-new" data-index="${filtered.length}" data-value="${trimmedQ}">+ Create new project: "${trimmedQ}"</div>`;
+        itemsHtml += `<div class="ptf-combobox-item ptf-combobox-item-new" data-index="${idx}" data-value="${trimmedQ}">+ Create new project: "${trimmedQ}"</div>`;
       }
 
       if (itemsHtml) {
@@ -283,16 +292,26 @@ export class QuickCaptureModal {
     };
 
     projectInput?.addEventListener('focus', () => {
-      renderDropdown(projectInput.value);
+      renderDropdown(isProjectDirty ? projectInput.value : '');
     });
 
     projectInput?.addEventListener('input', () => {
+      isProjectDirty = true;
       renderDropdown(projectInput.value);
     });
 
     projectInput?.addEventListener('keydown', (e) => {
+      const isOpen = projectList.classList.contains('open');
       const items = projectList.querySelectorAll('.ptf-combobox-item');
-      if (!projectList.classList.contains('open') || items.length === 0) return;
+
+      if (e.key === 'Escape' && isOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+        projectList.classList.remove('open');
+        return;
+      }
+
+      if (!isOpen || items.length === 0) return;
 
       if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -302,16 +321,17 @@ export class QuickCaptureModal {
         e.preventDefault();
         this.selectedIndex = (this.selectedIndex - 1 + items.length) % items.length;
         updateActiveItem();
-      } else if (e.key === 'Enter' && this.selectedIndex >= 0) {
+      } else if (e.key === 'Enter') {
         e.preventDefault();
-        const selected = items[this.selectedIndex] as HTMLElement;
-        if (selected) {
-          projectInput.value = selected.dataset.value || projectInput.value;
-          projectList.classList.remove('open');
-          titleInput?.focus();
+        if (this.selectedIndex >= 0) {
+          const selected = items[this.selectedIndex] as HTMLElement;
+          if (selected) {
+            projectInput.value = selected.dataset.value || projectInput.value;
+          }
         }
-      } else if (e.key === 'Escape') {
+        isProjectDirty = false;
         projectList.classList.remove('open');
+        titleInput?.focus();
       }
     });
 
@@ -319,6 +339,7 @@ export class QuickCaptureModal {
       const target = (e.target as HTMLElement).closest('.ptf-combobox-item') as HTMLElement;
       if (target && target.dataset.value) {
         projectInput.value = target.dataset.value;
+        isProjectDirty = false;
         projectList.classList.remove('open');
         titleInput?.focus();
       }
@@ -425,8 +446,34 @@ export class QuickCaptureModal {
     });
 
     dependsInput?.addEventListener('keydown', (e) => {
+      const isOpen = dependsList.classList.contains('open');
       const items = dependsList.querySelectorAll('.ptf-dep-item');
-      if (!dependsList.classList.contains('open') || items.length === 0) return;
+
+      if (e.key === 'Escape' && isOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+        dependsList.classList.remove('open');
+        return;
+      }
+
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (isOpen && selectedDepIndex >= 0) {
+          const selected = items[selectedDepIndex] as HTMLElement;
+          if (selected && selected.dataset.uuid) {
+            selectedDependencies.push({
+              uuid: selected.dataset.uuid,
+              title: selected.dataset.title || 'Task',
+            });
+            renderDependsChips();
+            dependsInput.value = '';
+            dependsList.classList.remove('open');
+          }
+        }
+        return;
+      }
+
+      if (!isOpen || items.length === 0) return;
 
       if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -436,20 +483,6 @@ export class QuickCaptureModal {
         e.preventDefault();
         selectedDepIndex = (selectedDepIndex - 1 + items.length) % items.length;
         updateActiveDepItem();
-      } else if (e.key === 'Enter' && selectedDepIndex >= 0) {
-        e.preventDefault();
-        const selected = items[selectedDepIndex] as HTMLElement;
-        if (selected && selected.dataset.uuid) {
-          selectedDependencies.push({
-            uuid: selected.dataset.uuid,
-            title: selected.dataset.title || 'Task',
-          });
-          renderDependsChips();
-          dependsInput.value = '';
-          dependsList.classList.remove('open');
-        }
-      } else if (e.key === 'Escape') {
-        dependsList.classList.remove('open');
       }
     });
 
@@ -554,8 +587,34 @@ export class QuickCaptureModal {
     });
 
     blocksInput?.addEventListener('keydown', (e) => {
+      const isOpen = blocksList.classList.contains('open');
       const items = blocksList.querySelectorAll('.ptf-block-item');
-      if (!blocksList.classList.contains('open') || items.length === 0) return;
+
+      if (e.key === 'Escape' && isOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+        blocksList.classList.remove('open');
+        return;
+      }
+
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (isOpen && selectedBlockIndex >= 0) {
+          const selected = items[selectedBlockIndex] as HTMLElement;
+          if (selected && selected.dataset.uuid) {
+            selectedBlocks.push({
+              uuid: selected.dataset.uuid,
+              title: selected.dataset.title || 'Task',
+            });
+            renderBlocksChips();
+            blocksInput.value = '';
+            blocksList.classList.remove('open');
+          }
+        }
+        return;
+      }
+
+      if (!isOpen || items.length === 0) return;
 
       if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -565,20 +624,6 @@ export class QuickCaptureModal {
         e.preventDefault();
         selectedBlockIndex = (selectedBlockIndex - 1 + items.length) % items.length;
         updateActiveBlockItem();
-      } else if (e.key === 'Enter' && selectedBlockIndex >= 0) {
-        e.preventDefault();
-        const selected = items[selectedBlockIndex] as HTMLElement;
-        if (selected && selected.dataset.uuid) {
-          selectedBlocks.push({
-            uuid: selected.dataset.uuid,
-            title: selected.dataset.title || 'Task',
-          });
-          renderBlocksChips();
-          blocksInput.value = '';
-          blocksList.classList.remove('open');
-        }
-      } else if (e.key === 'Escape') {
-        blocksList.classList.remove('open');
       }
     });
 
@@ -689,6 +734,8 @@ export class QuickCaptureModal {
           e.preventDefault();
           handleSaveCat();
         } else if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
           renderPriorityPills();
         }
       });
@@ -736,6 +783,26 @@ export class QuickCaptureModal {
       }
     };
 
+    // Date Presets Helpers
+    const getOffsetDate = (days: number): string => {
+      const d = new Date();
+      d.setDate(d.getDate() + days);
+      const p = (n: number) => n.toString().padStart(2, '0');
+      return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+    };
+
+    const schedInput = document.getElementById('ptf-task-scheduled') as HTMLInputElement;
+    const schedPills = document.querySelectorAll('#ptf-sched-pills .ptf-pill');
+    const deadlineInput = document.getElementById('ptf-task-deadline') as HTMLInputElement;
+    const deadlinePills = document.querySelectorAll('#ptf-deadline-pills .ptf-pill');
+
+    const syncRecurrenceWithDates = () => {
+      if (!schedInput?.value && !deadlineInput?.value && recurrencePreset !== 'NONE') {
+        recurrencePreset = 'NONE';
+        updateRecurrenceUI();
+      }
+    };
+
     recurPills.forEach((pill) => {
       pill.addEventListener('click', () => {
         const preset = (pill as HTMLElement).dataset.preset as any;
@@ -755,6 +822,13 @@ export class QuickCaptureModal {
           repeatUnit = 'm';
           if (recurFreqInput) recurFreqInput.value = '1';
           if (recurUnitSelect) recurUnitSelect.value = 'm';
+        }
+        if (preset !== 'NONE' && !schedInput?.value && !deadlineInput?.value && schedInput) {
+          schedInput.value = getOffsetDate(0);
+          schedPills.forEach((p) => {
+            if ((p as HTMLElement).dataset.days === '0') p.classList.add('active');
+            else p.classList.remove('active');
+          });
         }
         updateRecurrenceUI();
       });
@@ -777,18 +851,7 @@ export class QuickCaptureModal {
       updateRecurrenceUI();
     });
 
-    // Date Presets Helpers
-    const getOffsetDate = (days: number): string => {
-      const d = new Date();
-      d.setDate(d.getDate() + days);
-      const p = (n: number) => n.toString().padStart(2, '0');
-      return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-    };
-
     // Scheduled Date handler
-    const schedInput = document.getElementById('ptf-task-scheduled') as HTMLInputElement;
-    const schedPills = document.querySelectorAll('#ptf-sched-pills .ptf-pill');
-
     schedPills.forEach((pill) => {
       pill.addEventListener('click', () => {
         const action = (pill as HTMLElement).dataset.action;
@@ -800,6 +863,7 @@ export class QuickCaptureModal {
         }
         schedPills.forEach((p) => p.classList.remove('active'));
         pill.classList.add('active');
+        syncRecurrenceWithDates();
       });
     });
 
@@ -814,12 +878,10 @@ export class QuickCaptureModal {
           p.classList.remove('active');
         }
       });
+      syncRecurrenceWithDates();
     });
 
     // Deadline Date handler
-    const deadlineInput = document.getElementById('ptf-task-deadline') as HTMLInputElement;
-    const deadlinePills = document.querySelectorAll('#ptf-deadline-pills .ptf-pill');
-
     deadlinePills.forEach((pill) => {
       pill.addEventListener('click', () => {
         const action = (pill as HTMLElement).dataset.action;
@@ -831,6 +893,7 @@ export class QuickCaptureModal {
         }
         deadlinePills.forEach((p) => p.classList.remove('active'));
         pill.classList.add('active');
+        syncRecurrenceWithDates();
       });
     });
 
@@ -845,6 +908,7 @@ export class QuickCaptureModal {
           p.classList.remove('active');
         }
       });
+      syncRecurrenceWithDates();
     });
 
     this.docClickHandler = (e: MouseEvent) => {
@@ -882,7 +946,7 @@ export class QuickCaptureModal {
     form?.addEventListener('submit', async (e) => {
       e.preventDefault();
       if (isSubmitting) return;
-      const projectName = projectInput.value.trim();
+      const projectName = normalizeProjectName(projectInput.value);
       const title = titleInput.value.trim();
       const status = (document.getElementById('ptf-task-status') as HTMLSelectElement).value as TaskStatus;
       const scheduled = (document.getElementById('ptf-task-scheduled') as HTMLInputElement).value;
